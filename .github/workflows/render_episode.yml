@@ -1,0 +1,155 @@
+name: Render TOI 3D Episode (20-Runner Parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: 'Cycles samples (4 = fast & crisp cel, 8 = extra smooth)'
+        required: true
+        default: '4'
+        type: choice
+        options:
+          - '4'
+          - '8'
+      step:
+        description: 'Frame step (2 = 12fps anime on-2s -> 24fps, 1 = native 24fps)'
+        required: true
+        default: '2'
+        type: choice
+        options:
+          - '2'
+          - '1'
+      total_frames:
+        description: 'Total frames in scene (1200 = 50s Minute 1)'
+        required: true
+        default: '1200'
+        type: string
+
+jobs:
+  render_chunks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack ZIP bundle if present
+        run: |
+          if [ -f TOI_GitHub_Actions_Cloud_Renderer.zip ]; then
+            unzip -oq TOI_GitHub_Actions_Cloud_Renderer.zip "render/*"
+          fi
+
+      - name: Cache Blender 3.6.23 LTS
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-3.6.23
+          key: blender-3.6.23-linux-x64-v1
+
+      - name: Download Blender 3.6.23 LTS (if not cached)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o /tmp/blender.tar.xz https://download.blender.org/release/Blender3.6/blender-3.6.23-linux-x64.tar.xz
+          mkdir -p ~/blender-3.6.23
+          tar -xf /tmp/blender.tar.xz -C ~/blender-3.6.23 --strip-components=1
+          rm -f /tmp/blender.tar.xz
+
+      - name: Install minimal headless libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libgl1 libsm6 libxxf86vm1 libxfixes3 >/dev/null
+
+      - name: Render chunk ${{ matrix.chunk }}
+        run: |
+          python3 - << 'PY'
+          import os, subprocess
+          chunk = ${{ matrix.chunk }}
+          num_chunks = 20
+          total = int("${{ inputs.total_frames }}")
+          step = int("${{ inputs.step }}")
+          samples = int("${{ inputs.samples }}")
+
+          all_frames = list(range(1, total + 1, step))
+          per = (len(all_frames) + num_chunks - 1) // num_chunks
+          mine = all_frames[chunk * per : (chunk + 1) * per]
+          if not mine:
+              raise SystemExit(0)
+
+          start_f, end_f = mine[0], mine[-1]
+          print(f"Chunk {chunk}: frames {start_f}..{end_f} step={step} ({len(mine)} frames), samples={samples}", flush=True)
+          cmd = [
+              os.path.expanduser("~/blender-3.6.23/blender"),
+              "--background",
+              "--python", "render/blender_ep1_min1_cloud.py",
+              "--",
+              "--start", str(start_f),
+              "--end", str(end_f),
+              "--step", str(step),
+              "--samples", str(samples),
+              "--out", "frames_chunk"
+          ]
+          subprocess.run(cmd, check=True)
+          PY
+
+      - name: Upload chunk frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames-chunk-${{ matrix.chunk }}
+          path: frames_chunk/*.jpg
+          retention-days: 1
+
+  stitch_mp4:
+    needs: render_chunks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack audio from ZIP if present
+        run: |
+          if [ -f TOI_GitHub_Actions_Cloud_Renderer.zip ]; then
+            unzip -oq TOI_GitHub_Actions_Cloud_Renderer.zip "render/ep1_min1_final_audio.wav"
+          fi
+
+      - name: Download all rendered chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-chunk-*
+          merge-multiple: true
+          path: all_frames
+
+      - name: Stitch 1080p 24fps MP4 with studio audio
+        run: |
+          python3 - << 'PY'
+          import glob, os, shutil, subprocess
+          frames = sorted(glob.glob("all_frames/frame_*.jpg"))
+          assert frames, "No frames downloaded!"
+          os.makedirs("seq_frames", exist_ok=True)
+          for i, fp in enumerate(frames, 1):
+              shutil.copy2(fp, f"seq_frames/img_{i:05d}.jpg")
+          step = int("${{ inputs.step }}")
+          in_fps = 24 // step
+          cmd = [
+              "ffmpeg", "-y",
+              "-framerate", str(in_fps),
+              "-i", "seq_frames/img_%05d.jpg",
+              "-i", "render/ep1_min1_final_audio.wav",
+              "-vf", "scale=1920:1080:flags=lanczos",
+              "-r", "24",
+              "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+              "-c:a", "aac", "-b:a", "192k",
+              "-shortest",
+              "Episode1_Minute1_v5_Cloud.mp4"
+          ]
+          subprocess.run(cmd, check=True)
+          PY
+
+      - name: Upload final Episode 1 Minute 1 MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: Episode1_Minute1_v5_Cloud_MP4
+          path: Episode1_Minute1_v5_Cloud.mp4
+          retention-days: 7
