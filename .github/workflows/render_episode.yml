@@ -3,65 +3,33 @@ name: Render & Publish Kairo 3D Episode (20-Runner -> Drive + YouTube)
 on:
   workflow_dispatch:
     inputs:
-      episode_script:
-        description: 'Blender scene script inside render/'
-        required: true
-        default: 'render/blender_ep1_min1_cloud.py'
-        type: string
-      audio_file:
-        description: 'Mastered WAV audio inside render/'
-        required: true
-        default: 'render/ep1_min1_final_audio.wav'
-        type: string
-      metadata_file:
-        description: 'Episode metadata JSON path'
-        required: true
-        default: 'metadata/episode1.json'
-        type: string
-      output_name:
-        description: 'Output MP4 filename (without .mp4)'
-        required: true
-        default: 'Episode1_Time_Froze_10_Minutes_v5'
-        type: string
       samples:
-        description: 'Cycles samples (4 = fast & crisp cel, 8 = extra smooth)'
-        required: true
+        description: 'Cycles samples (4 = fast, 8 = smooth)'
         default: '4'
         type: choice
         options:
           - '4'
           - '8'
-      step:
-        description: 'Frame step (2 = 12fps anime on-2s -> 24fps, 1 = native 24fps)'
-        required: true
-        default: '2'
-        type: choice
-        options:
-          - '2'
-          - '1'
       total_frames:
-        description: 'Total 24fps frames (1200 = 50s, 14400 = full 10 min)'
-        required: true
+        description: 'Total 24fps frames (1200 = 50s, 14400 = 10 min)'
         default: '1200'
         type: string
       upload_to_drive:
-        description: 'Auto-upload finished MP4 to Google Drive'
-        required: true
+        description: 'Upload MP4 to Google Drive'
         default: true
         type: boolean
       upload_to_youtube:
-        description: 'Auto-upload finished MP4 to YouTube'
-        required: true
+        description: 'Upload MP4 to YouTube (Unlisted)'
         default: true
         type: boolean
-      youtube_privacy:
-        description: 'YouTube privacy status'
-        required: true
-        default: 'unlisted'
-        type: choice
-        options:
-          - 'unlisted'
-          - 'private'
+
+env:
+  EPISODE_SCRIPT: 'render/blender_ep1_min1_cloud.py'
+  AUDIO_FILE: 'render/ep1_min1_final_audio.wav'
+  METADATA_FILE: 'metadata/episode1.json'
+  OUTPUT_NAME: 'Episode1_Time_Froze_10_Minutes_v5'
+  FRAME_STEP: '2'
+  YT_PRIVACY: 'unlisted'
 
 jobs:
   render_chunks:
@@ -107,7 +75,7 @@ jobs:
           chunk = ${{ matrix.chunk }}
           num_chunks = 20
           total = int("${{ inputs.total_frames }}")
-          step = int("${{ inputs.step }}")
+          step = int(os.environ["FRAME_STEP"])
           samples = int("${{ inputs.samples }}")
 
           all_frames = list(range(1, total + 1, step))
@@ -120,7 +88,7 @@ jobs:
           cmd = [
               os.path.expanduser("~/blender-3.6.23/blender"),
               "--background",
-              "--python", "${{ inputs.episode_script }}",
+              "--python", os.environ["EPISODE_SCRIPT"],
               "--",
               "--start", str(start_f),
               "--end", str(end_f),
@@ -173,14 +141,14 @@ jobs:
           os.makedirs("seq_frames", exist_ok=True)
           for i, fp in enumerate(frames, 1):
               shutil.copy2(fp, f"seq_frames/img_{i:05d}.jpg")
-          step = int("${{ inputs.step }}")
+          step = int(os.environ["FRAME_STEP"])
           in_fps = 24 // step
-          out_mp4 = "${{ inputs.output_name }}.mp4"
+          out_mp4 = os.environ["OUTPUT_NAME"] + ".mp4"
           cmd = [
               "ffmpeg", "-y",
               "-framerate", str(in_fps),
               "-i", "seq_frames/img_%05d.jpg",
-              "-i", "${{ inputs.audio_file }}",
+              "-i", os.environ["AUDIO_FILE"],
               "-vf", "scale=1920:1080:flags=lanczos",
               "-r", "24",
               "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
@@ -206,15 +174,15 @@ jobs:
           THUMB=""
           if [ -f "metadata/episode1_thumb.jpg" ]; then THUMB="--thumbnail metadata/episode1_thumb.jpg"; fi
           python3 scripts/publish_drive_youtube.py \
-            --video "${{ inputs.output_name }}.mp4" \
-            --metadata "${{ inputs.metadata_file }}" \
+            --video "${OUTPUT_NAME}.mp4" \
+            --metadata "${METADATA_FILE}" \
             $THUMB \
-            --privacy "${{ inputs.youtube_privacy }}" \
+            --privacy "${YT_PRIVACY}" \
             $FLAGS
 
       - name: Upload final MP4 artifact backup
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.output_name }}_MP4
-          path: ${{ inputs.output_name }}.mp4
+          name: ${{ env.OUTPUT_NAME }}_MP4
+          path: ${{ env.OUTPUT_NAME }}.mp4
           retention-days: 3
