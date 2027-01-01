@@ -9,8 +9,8 @@ jobs:
   check_queue:
     runs-on: ubuntu-latest
     outputs:
-      episode_id: ${{ steps.poll.outputs.episode_id }}
-      has_work: ${{ steps.poll.outputs.has_work }}
+      has_job: ${{ steps.poll.outputs.has_job }}
+      ep_prefix: ${{ steps.poll.outputs.ep_prefix }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Google API client
@@ -25,19 +25,11 @@ jobs:
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
           python3 scripts/drive_queue.py cleanup --days 2 || true
-          EP=$(python3 scripts/drive_queue.py poll | tail -n 1 | tr -d '\r\n')
-          echo "Found episode: '$EP'"
-          if [ -n "$EP" ] && [ "$EP" != "NONE" ]; then
-            echo "episode_id=$EP" >> "$GITHUB_OUTPUT"
-            echo "has_work=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "episode_id=" >> "$GITHUB_OUTPUT"
-            echo "has_work=false" >> "$GITHUB_OUTPUT"
-          fi
+          python3 scripts/drive_queue.py poll
 
   render_chunks:
     needs: check_queue
-    if: needs.check_queue.outputs.has_work == 'true'
+    if: needs.check_queue.outputs.has_job == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -74,7 +66,7 @@ jobs:
           DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
           KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
         run: |
-          python3 scripts/drive_queue.py download "${{ needs.check_queue.outputs.episode_id }}" work_ep
+          python3 scripts/drive_queue.py download --prefix "${{ needs.check_queue.outputs.ep_prefix }}" --dest work_ep
 
       - name: Render chunk ${{ matrix.chunk }}
         run: |
@@ -121,7 +113,7 @@ jobs:
 
   stitch_and_publish:
     needs: [check_queue, render_chunks]
-    if: needs.check_queue.outputs.has_work == 'true'
+    if: needs.check_queue.outputs.has_job == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -139,7 +131,7 @@ jobs:
           DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
           KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
         run: |
-          python3 scripts/drive_queue.py download "${{ needs.check_queue.outputs.episode_id }}" work_ep
+          python3 scripts/drive_queue.py download --prefix "${{ needs.check_queue.outputs.ep_prefix }}" --dest work_ep
 
       - name: Download all rendered chunks
         uses: actions/download-artifact@v4
@@ -156,7 +148,7 @@ jobs:
           meta = json.load(open("work_ep/metadata.json"))
           step = int(meta.get("step", 2))
           in_fps = 24 // step
-          out_name = "${{ needs.check_queue.outputs.episode_id }}.mp4"
+          out_name = "${{ needs.check_queue.outputs.ep_prefix }}.mp4"
 
           frames = sorted(glob.glob("all_frames/frame_*.jpg"))
           assert frames, "No frames downloaded!"
@@ -189,7 +181,7 @@ jobs:
           DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
-          EP="${{ needs.check_queue.outputs.episode_id }}"
+          EP="${{ needs.check_queue.outputs.ep_prefix }}"
           PRIVACY=$(python3 -c 'import json; print(json.load(open("work_ep/metadata.json")).get("privacy", "unlisted"))')
           THUMB=""
           if [ -f "work_ep/thumbnail.jpg" ]; then THUMB="--thumbnail work_ep/thumbnail.jpg"; fi
@@ -208,4 +200,4 @@ jobs:
           DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
           KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
         run: |
-          python3 scripts/drive_queue.py mark_done "${{ needs.check_queue.outputs.episode_id }}"
+          python3 scripts/drive_queue.py mark_done --prefix "${{ needs.check_queue.outputs.ep_prefix }}"
