@@ -135,10 +135,12 @@ jobs:
           path: frames_chunk/*.jpg
           retention-days: 1
 
-  stitch_and_publish:
+    stitch_and_publish:
     needs: [check_queue, render_chunks]
     if: needs.check_queue.outputs.has_job == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
