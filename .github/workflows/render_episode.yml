@@ -1,9 +1,13 @@
-name: Render & Publish Kairo Stories (Drive Queue -> 20-Runner -> YouTube)
+name: KAIRO Full Autopilot (Drive Queue -> 20-Runner Render -> QA Gates -> Drive + YouTube)
 
 on:
-  schedule:
-    - cron: '0 */6 * * *'
   workflow_dispatch:
+  schedule:
+    - cron: '*/30 * * * *'
+
+concurrency:
+  group: kairo-render-pipeline
+  cancel-in-progress: false
 
 jobs:
   check_queue:
@@ -11,21 +15,29 @@ jobs:
     outputs:
       has_job: ${{ steps.poll.outputs.has_job }}
       ep_prefix: ${{ steps.poll.outputs.ep_prefix }}
+      total_frames: ${{ steps.poll.outputs.total_frames }}
+      samples: ${{ steps.poll.outputs.samples }}
+      step: ${{ steps.poll.outputs.step }}
+      output_name: ${{ steps.poll.outputs.output_name }}
+      upload_to_drive: ${{ steps.poll.outputs.upload_to_drive }}
+      upload_to_youtube: ${{ steps.poll.outputs.upload_to_youtube }}
+      privacy: ${{ steps.poll.outputs.privacy }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Install Google API client
         run: pip install --quiet google-api-python-client google-auth-httplib2 google-auth-oauthlib
-      - name: Poll KAIRO QUEUE & run 2-day auto-cleanup
+
+      - name: Poll KAIRO QUEUE on Google Drive
         id: poll
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
-          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+          TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
-        run: |
-          python3 scripts/drive_queue.py cleanup --days 2 || true
-          python3 scripts/drive_queue.py poll
+        run: python3 scripts/drive_queue.py poll
 
   render_chunks:
     needs: check_queue
@@ -36,7 +48,14 @@ jobs:
       matrix:
         chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Google API client & headless Blender libs
+        run: |
+          pip install --quiet google-api-python-client google-auth-httplib2 google-auth-oauthlib
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libgl1 libsm6 libxxf86vm1 libxfixes3 >/dev/null
 
       - name: Cache Blender 3.6.23 LTS
         id: cache-blender
@@ -53,33 +72,32 @@ jobs:
           tar -xf /tmp/blender.tar.xz -C ~/blender-3.6.23 --strip-components=1
           rm -f /tmp/blender.tar.xz
 
-      - name: Install headless libs & Google API client
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libgl1 libsm6 libxxf86vm1 libxfixes3 >/dev/null
-          pip install --quiet google-api-python-client google-auth-httplib2 google-auth-oauthlib
-
       - name: Download episode bundle from KAIRO QUEUE
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
-          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+          TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
         run: |
-          python3 scripts/drive_queue.py download --prefix "${{ needs.check_queue.outputs.ep_prefix }}" --dest work_ep
+          python3 scripts/drive_queue.py download \
+            --prefix "${{ needs.check_queue.outputs.ep_prefix }}" \
+            --dest work_ep
 
-      - name: Render chunk ${{ matrix.chunk }}
+      - name: Render chunk ${{ matrix.chunk }} (with 2-attempt retry)
         run: |
           python3 - << 'PY'
-          import json, os, subprocess
+          import json, os, subprocess, sys
+
+          meta = {}
+          if os.path.exists("work_ep/metadata.json"):
+              with open("work_ep/metadata.json") as f:
+                  meta = json.load(f)
 
           chunk = ${{ matrix.chunk }}
           num_chunks = 20
-
-          meta = json.load(open("work_ep/metadata.json"))
-          total = int(meta.get("total_frames", 1200))
-          step = int(meta.get("step", 2))
-          samples = int(meta.get("samples", 4))
+          total = int(meta.get("total_frames") or "${{ needs.check_queue.outputs.total_frames }}" or 16921)
+          step = int(meta.get("step") or "${{ needs.check_queue.outputs.step }}" or 2)
+          samples = int(meta.get("samples") or "${{ needs.check_queue.outputs.samples }}" or 4)
 
           all_frames = list(range(1, total + 1, step))
           per = (len(all_frames) + num_chunks - 1) // num_chunks
@@ -88,7 +106,7 @@ jobs:
               raise SystemExit(0)
 
           start_f, end_f = mine[0], mine[-1]
-          print(f"Chunk {chunk}: frames {start_f}..{end_f} step={step} ({len(mine)} frames), samples={samples}, total={total}", flush=True)
+          print(f"Chunk {chunk}: frames {start_f}..{end_f} step={step} ({len(mine)} frames), samples={samples}", flush=True)
           cmd = [
               os.path.expanduser("~/blender-3.6.23/blender"),
               "--background",
@@ -101,7 +119,12 @@ jobs:
               "--samples", str(samples),
               "--out", "frames_chunk"
           ]
-          subprocess.run(cmd, check=True)
+          for attempt in (1, 2):
+              res = subprocess.run(cmd)
+              if res.returncode == 0:
+                  sys.exit(0)
+              print(f"Chunk {chunk} attempt {attempt} failed (code {res.returncode}); retrying...", flush=True)
+          sys.exit(1)
           PY
 
       - name: Upload chunk frames
@@ -116,7 +139,8 @@ jobs:
     if: needs.check_queue.outputs.has_job == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Install ffmpeg & Google API client
         run: |
@@ -124,14 +148,16 @@ jobs:
           sudo apt-get install -y -qq ffmpeg >/dev/null
           pip install --quiet google-api-python-client google-auth-httplib2 google-auth-oauthlib
 
-      - name: Download episode bundle from KAIRO QUEUE
+      - name: Download episode bundle (audio, metadata, thumbnail)
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
-          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+          TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
         run: |
-          python3 scripts/drive_queue.py download --prefix "${{ needs.check_queue.outputs.ep_prefix }}" --dest work_ep
+          python3 scripts/drive_queue.py download \
+            --prefix "${{ needs.check_queue.outputs.ep_prefix }}" \
+            --dest work_ep
 
       - name: Download all rendered chunks
         uses: actions/download-artifact@v4
@@ -140,24 +166,37 @@ jobs:
           merge-multiple: true
           path: all_frames
 
-      - name: Stitch 1080p 24fps MP4 with studio audio
+      - name: QA Gate 1 + Stitch 1080p 24fps MP4 + QA Gate 2
         run: |
           python3 - << 'PY'
-          import glob, json, os, shutil, subprocess
+          import glob, json, os, shutil, subprocess, sys
 
-          meta = json.load(open("work_ep/metadata.json"))
-          step = int(meta.get("step", 2))
-          in_fps = 24 // step
-          out_name = "${{ needs.check_queue.outputs.ep_prefix }}.mp4"
+          meta = {}
+          if os.path.exists("work_ep/metadata.json"):
+              with open("work_ep/metadata.json") as f:
+                  meta = json.load(f)
+
+          total = int(meta.get("total_frames") or "${{ needs.check_queue.outputs.total_frames }}" or 16921)
+          step = int(meta.get("step") or "${{ needs.check_queue.outputs.step }}" or 2)
+          out_name = "${{ needs.check_queue.outputs.output_name }}" or meta.get("output_name") or "episode_final"
+          out_mp4 = f"{out_name}.mp4"
 
           frames = sorted(glob.glob("all_frames/frame_*.jpg"))
-          assert frames, "No frames downloaded!"
-          print(f"Stitching {len(frames)} rendered frames at {in_fps}fps -> 24fps MP4 ({out_name})", flush=True)
+          expected = len(range(1, total + 1, step))
+          print(f"[QA GATE 1] Found {len(frames)} / {expected} expected frames", flush=True)
+          if len(frames) < int(expected * 0.99):
+              sys.exit(f"QA GATE 1 FAILED: only {len(frames)}/{expected} frames rendered (<99%)")
+
+          bad = [fp for fp in frames if os.path.getsize(fp) < 5000]
+          if bad:
+              sys.exit(f"QA GATE 1 FAILED: {len(bad)} corrupt/blank frames (<5KB), e.g. {bad[:5]}")
+          print("[QA GATE 1] PASSED!", flush=True)
 
           os.makedirs("seq_frames", exist_ok=True)
           for i, fp in enumerate(frames, 1):
               shutil.copy2(fp, f"seq_frames/img_{i:05d}.jpg")
 
+          in_fps = 24 // step
           cmd = [
               "ffmpeg", "-y",
               "-framerate", str(in_fps),
@@ -168,36 +207,54 @@ jobs:
               "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
               "-c:a", "aac", "-b:a", "192k",
               "-shortest",
-              out_name
+              out_mp4
           ]
           subprocess.run(cmd, check=True)
+
+          def probe_dur(path):
+              out = subprocess.check_output([
+                  "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                  "-of", "default=noprint_wrappers=1:nokey=1", path
+              ]).decode().strip()
+              return float(out)
+
+          v_dur = probe_dur(out_mp4)
+          a_dur = probe_dur("work_ep/audio.wav")
+          diff = abs(v_dur - a_dur)
+          print(f"[QA GATE 2] MP4={v_dur:.2f}s vs Audio={a_dur:.2f}s (diff={diff:.2f}s)", flush=True)
+          if diff > 3.0:
+              sys.exit(f"QA GATE 2 FAILED: duration mismatch {diff:.2f}s (>3.0s)")
+          print("[QA GATE 2] PASSED!", flush=True)
           PY
 
-      - name: Publish to Drive & Kairo Stories on YouTube
+      - name: Publish to Google Drive & YouTube (with Thumbnail)
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
-          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
-          EP="${{ needs.check_queue.outputs.ep_prefix }}"
-          PRIVACY=$(python3 -c 'import json; print(json.load(open("work_ep/metadata.json")).get("privacy", "unlisted"))')
+          OUT_NAME="${{ needs.check_queue.outputs.output_name }}"
+          PRIVACY="${{ needs.check_queue.outputs.privacy }}"
+          FLAGS=""
+          if [ "${{ needs.check_queue.outputs.upload_to_drive }}" = "true" ]; then FLAGS="$FLAGS --drive"; fi
+          if [ "${{ needs.check_queue.outputs.upload_to_youtube }}" = "true" ]; then FLAGS="$FLAGS --youtube"; fi
           THUMB=""
           if [ -f "work_ep/thumbnail.jpg" ]; then THUMB="--thumbnail work_ep/thumbnail.jpg"; fi
           python3 scripts/publish_drive_youtube.py \
-            --video "${EP}.mp4" \
+            --video "${OUT_NAME}.mp4" \
             --metadata "work_ep/metadata.json" \
             $THUMB \
-            --privacy "$PRIVACY" \
-            --drive \
-            --youtube
+            --privacy "${PRIVACY:-unlisted}" \
+            $FLAGS
 
-      - name: Mark episode DONE in KAIRO QUEUE
+      - name: Mark job DONE & clean up old Drive renders (>2 days)
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
-          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+          TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
+          TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
           python3 scripts/drive_queue.py mark_done --prefix "${{ needs.check_queue.outputs.ep_prefix }}"
+          python3 scripts/drive_queue.py cleanup --days 2
