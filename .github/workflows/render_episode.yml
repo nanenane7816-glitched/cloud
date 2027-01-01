@@ -35,8 +35,11 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN || secrets.TOI_REFRESH_TOKEN }}
           TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
+          QUEUE_FOLDER_ID: ${{ secrets.QUEUE_FOLDER_ID || secrets.TOI_QUEUE_FOLDER_ID }}
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID || secrets.TOI_DRIVE_FOLDER_ID }}
         run: python3 scripts/drive_queue.py poll
 
   render_chunks:
@@ -77,7 +80,11 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN || secrets.TOI_REFRESH_TOKEN }}
           TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
+          QUEUE_FOLDER_ID: ${{ secrets.QUEUE_FOLDER_ID || secrets.TOI_QUEUE_FOLDER_ID }}
+          TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID || secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
           python3 scripts/drive_queue.py download \
             --prefix "${{ needs.check_queue.outputs.ep_prefix }}" \
@@ -153,7 +160,11 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN || secrets.TOI_REFRESH_TOKEN }}
           TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
+          QUEUE_FOLDER_ID: ${{ secrets.QUEUE_FOLDER_ID || secrets.TOI_QUEUE_FOLDER_ID }}
+          TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID || secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
           python3 scripts/drive_queue.py download \
             --prefix "${{ needs.check_queue.outputs.ep_prefix }}" \
@@ -232,7 +243,9 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN || secrets.TOI_REFRESH_TOKEN }}
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID || secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
           OUT_NAME="${{ needs.check_queue.outputs.output_name }}"
           PRIVACY="${{ needs.check_queue.outputs.privacy }}"
@@ -253,8 +266,11 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           TOI_REFRESH_TOKEN: ${{ secrets.TOI_REFRESH_TOKEN }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN || secrets.TOI_REFRESH_TOKEN }}
           TOI_QUEUE_FOLDER_ID: ${{ secrets.TOI_QUEUE_FOLDER_ID }}
+          QUEUE_FOLDER_ID: ${{ secrets.QUEUE_FOLDER_ID || secrets.TOI_QUEUE_FOLDER_ID }}
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID || secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
           python3 scripts/drive_queue.py mark_done --prefix "${{ needs.check_queue.outputs.ep_prefix }}"
           python3 scripts/drive_queue.py cleanup --days 2
