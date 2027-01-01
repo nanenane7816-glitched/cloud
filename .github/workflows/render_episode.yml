@@ -1,38 +1,51 @@
-name: Render & Publish Kairo 3D Episode (20-Runner -> Drive + YouTube)
+name: Kairo Stories Autopilot (Drive Queue -> 20-Runner -> YouTube + 2d Cleanup)
 
 on:
+  schedule:
+    - cron: '0 */6 * * *'
   workflow_dispatch:
-    inputs:
-      samples:
-        description: 'Cycles samples (4 = fast, 8 = smooth)'
-        default: '4'
-        type: choice
-        options:
-          - '4'
-          - '8'
-      total_frames:
-        description: 'Total 24fps frames (1200 = 50s, 14400 = 10 min)'
-        default: '1200'
-        type: string
-      upload_to_drive:
-        description: 'Upload MP4 to Google Drive'
-        default: true
-        type: boolean
-      upload_to_youtube:
-        description: 'Upload MP4 to YouTube (Unlisted)'
-        default: true
-        type: boolean
-
-env:
-  EPISODE_SCRIPT: 'render/blender_ep1_min1_cloud.py'
-  AUDIO_FILE: 'render/ep1_min1_final_audio.wav'
-  METADATA_FILE: 'metadata/episode1.json'
-  OUTPUT_NAME: 'Episode1_Time_Froze_10_Minutes_v5'
-  FRAME_STEP: '2'
-  YT_PRIVACY: 'unlisted'
 
 jobs:
+  poll_and_cleanup:
+    runs-on: ubuntu-latest
+    outputs:
+      has_job: ${{ steps.poll.outputs.has_job }}
+      ep_prefix: ${{ steps.poll.outputs.ep_prefix }}
+      total_frames: ${{ steps.poll.outputs.total_frames }}
+      samples: ${{ steps.poll.outputs.samples }}
+      step: ${{ steps.poll.outputs.step }}
+      output_name: ${{ steps.poll.outputs.output_name }}
+      upload_to_drive: ${{ steps.poll.outputs.upload_to_drive }}
+      upload_to_youtube: ${{ steps.poll.outputs.upload_to_youtube }}
+      privacy: ${{ steps.poll.outputs.privacy }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Google API client
+        run: pip install --quiet google-api-python-client google-auth-httplib2 google-auth-oauthlib
+
+      - name: Clean up Drive videos & DONE_ files older than 2 days
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+          TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
+          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+        run: python3 scripts/drive_queue.py cleanup --days 2
+
+      - name: Poll KAIRO QUEUE for next episode
+        id: poll
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+        run: python3 scripts/drive_queue.py poll --dest work_ep
+
   render_chunks:
+    needs: poll_and_cleanup
+    if: needs.poll_and_cleanup.outputs.has_job == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -42,11 +55,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack ZIP bundle if present
+      - name: Install Google API client & download episode bundle
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
         run: |
-          if [ -f TOI_GitHub_Actions_Cloud_Renderer.zip ]; then
-            unzip -oq TOI_GitHub_Actions_Cloud_Renderer.zip "render/*"
-          fi
+          pip install --quiet google-api-python-client google-auth-httplib2 google-auth-oauthlib
+          python3 scripts/drive_queue.py download --prefix "${{ needs.poll_and_cleanup.outputs.ep_prefix }}" --dest work_ep
 
       - name: Cache Blender 3.6.23 LTS
         id: cache-blender
@@ -74,9 +91,9 @@ jobs:
           import os, subprocess
           chunk = ${{ matrix.chunk }}
           num_chunks = 20
-          total = int("${{ inputs.total_frames }}")
-          step = int(os.environ["FRAME_STEP"])
-          samples = int("${{ inputs.samples }}")
+          total = int("${{ needs.poll_and_cleanup.outputs.total_frames }}")
+          step = int("${{ needs.poll_and_cleanup.outputs.step }}")
+          samples = int("${{ needs.poll_and_cleanup.outputs.samples }}")
 
           all_frames = list(range(1, total + 1, step))
           per = (len(all_frames) + num_chunks - 1) // num_chunks
@@ -88,7 +105,7 @@ jobs:
           cmd = [
               os.path.expanduser("~/blender-3.6.23/blender"),
               "--background",
-              "--python", os.environ["EPISODE_SCRIPT"],
+              "--python", "work_ep/scene.py",
               "--",
               "--start", str(start_f),
               "--end", str(end_f),
@@ -107,30 +124,32 @@ jobs:
           retention-days: 1
 
   stitch_and_publish:
-    needs: render_chunks
+    needs: [poll_and_cleanup, render_chunks]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Unpack audio from ZIP if present
-        run: |
-          if [ -f TOI_GitHub_Actions_Cloud_Renderer.zip ]; then
-            unzip -oq TOI_GitHub_Actions_Cloud_Renderer.zip "render/*"
-          fi
-
-      - name: Download all rendered chunks
-        uses: actions/download-artifact@v4
-        with:
-          pattern: frames-chunk-*
-          merge-multiple: true
-          path: all_frames
 
       - name: Install ffmpeg & Google API client
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg >/dev/null
           pip install --quiet google-api-python-client google-auth-httplib2 google-auth-oauthlib
+
+      - name: Download episode audio/metadata & all rendered chunks
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+        run: python3 scripts/drive_queue.py download --prefix "${{ needs.poll_and_cleanup.outputs.ep_prefix }}" --dest work_ep
+
+      - name: Download rendered frame chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: frames-chunk-*
+          merge-multiple: true
+          path: all_frames
 
       - name: Stitch 1080p 24fps MP4 with studio audio
         run: |
@@ -141,14 +160,14 @@ jobs:
           os.makedirs("seq_frames", exist_ok=True)
           for i, fp in enumerate(frames, 1):
               shutil.copy2(fp, f"seq_frames/img_{i:05d}.jpg")
-          step = int(os.environ["FRAME_STEP"])
+          step = int("${{ needs.poll_and_cleanup.outputs.step }}")
           in_fps = 24 // step
-          out_mp4 = os.environ["OUTPUT_NAME"] + ".mp4"
+          out_mp4 = "${{ needs.poll_and_cleanup.outputs.output_name }}.mp4"
           cmd = [
               "ffmpeg", "-y",
               "-framerate", str(in_fps),
               "-i", "seq_frames/img_%05d.jpg",
-              "-i", os.environ["AUDIO_FILE"],
+              "-i", "work_ep/audio.wav",
               "-vf", "scale=1920:1080:flags=lanczos",
               "-r", "24",
               "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
@@ -159,8 +178,7 @@ jobs:
           subprocess.run(cmd, check=True)
           PY
 
-      - name: Publish to Google Drive & YouTube
-        if: inputs.upload_to_drive || inputs.upload_to_youtube
+      - name: Publish to Google Drive & Kairo Stories YouTube
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
@@ -168,21 +186,23 @@ jobs:
           DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
           TOI_DRIVE_FOLDER_ID: ${{ secrets.TOI_DRIVE_FOLDER_ID }}
         run: |
+          OUT="${{ needs.poll_and_cleanup.outputs.output_name }}.mp4"
           FLAGS=""
-          if [ "${{ inputs.upload_to_drive }}" = "true" ]; then FLAGS="$FLAGS --drive"; fi
-          if [ "${{ inputs.upload_to_youtube }}" = "true" ]; then FLAGS="$FLAGS --youtube"; fi
+          if [ "${{ needs.poll_and_cleanup.outputs.upload_to_drive }}" = "true" ]; then FLAGS="$FLAGS --drive"; fi
+          if [ "${{ needs.poll_and_cleanup.outputs.upload_to_youtube }}" = "true" ]; then FLAGS="$FLAGS --youtube"; fi
           THUMB=""
-          if [ -f "metadata/episode1_thumb.jpg" ]; then THUMB="--thumbnail metadata/episode1_thumb.jpg"; fi
+          if [ -f "work_ep/thumbnail.jpg" ]; then THUMB="--thumbnail work_ep/thumbnail.jpg"; fi
           python3 scripts/publish_drive_youtube.py \
-            --video "${OUTPUT_NAME}.mp4" \
-            --metadata "${METADATA_FILE}" \
+            --video "$OUT" \
+            --metadata "work_ep/metadata.json" \
             $THUMB \
-            --privacy "${YT_PRIVACY}" \
+            --privacy "${{ needs.poll_and_cleanup.outputs.privacy }}" \
             $FLAGS
 
-      - name: Upload final MP4 artifact backup
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.OUTPUT_NAME }}_MP4
-          path: ${{ env.OUTPUT_NAME }}.mp4
-          retention-days: 3
+      - name: Mark queue files DONE_ in Google Drive
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DRIVE_REFRESH_TOKEN: ${{ secrets.DRIVE_REFRESH_TOKEN }}
+          KAIRO_QUEUE_FOLDER_ID: ${{ secrets.KAIRO_QUEUE_FOLDER_ID }}
+        run: python3 scripts/drive_queue.py mark_done --prefix "${{ needs.poll_and_cleanup.outputs.ep_prefix }}"
