@@ -3,7 +3,7 @@ name: KAIRO Full Autopilot (Drive Queue -> 20-Runner Render -> QA Gates -> Drive
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '0 9 */3 * *'
 
 concurrency:
   group: kairo-render-pipeline
@@ -135,7 +135,7 @@ jobs:
           path: frames_chunk/*.jpg
           retention-days: 1
 
-    stitch_and_publish:
+  stitch_and_publish:
     needs: [check_queue, render_chunks]
     if: needs.check_queue.outputs.has_job == 'true'
     runs-on: ubuntu-latest
@@ -262,3 +262,12 @@ jobs:
         run: |
           python3 scripts/drive_queue.py mark_done --prefix "${{ needs.check_queue.outputs.ep_prefix }}"
           python3 scripts/drive_queue.py cleanup --days 2
+
+      - name: Delete temporary frame artifacts
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[].id'); do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done
